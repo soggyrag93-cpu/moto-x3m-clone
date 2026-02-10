@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Moto X3M Clone - Full Version</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #87CEEB; }
+  canvas { display: block; background: linear-gradient(#87CEEB,#a0d8f1); }
+  #ui {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    color: white;
+    font-family: Arial, sans-serif;
+    font-size: 18px;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+    z-index: 10;
+  }
+  #restart {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: #333;
+    color: white;
+    padding: 20px 40px;
+    font-size: 24px;
+    border: none;
+    cursor: pointer;
+    border-radius: 10px;
+    display: none;
+    z-index: 20;
+  }
+  #restart:hover { background: #555; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<div id="ui">
+  <div>Speed: <span id="speed">0</span> km/h</div>
+  <div>Time: <span id="time">0.0</span>s</div>
+  <div style="margin-top: 10px; font-size: 14px;">Arrow Keys to Drive | Space to Wheelie</div>
+</div>
+<button id="restart">Restart Game</button>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// Input handling
+const keys = {};
+window.addEventListener('keydown', (e) => keys[e.key] = true);
+window.addEventListener('keyup', (e) => keys[e.key] = false);
+
+// Game state
+let gameRunning = true;
+let gameTime = 0;
+let finishLine = null;
+
+// ----------------- Terrain -----------------
+class Terrain {
+    constructor() {
+        this.points = [];
+        this.generate();
+    }
+
+    generate() {
+        let x = 0;
+        while (x < canvas.width * 8) {
+            const y = canvas.height - 150 - Math.random() * 120;
+            this.points.push({x, y});
+            x += 180 + Math.random() * 120;
+        }
+        // Add a loop section
+        this.points.push({x: x, y: canvas.height - 300});
+        this.points.push({x: x + 150, y: canvas.height - 350});
+        this.points.push({x: x + 300, y: canvas.height - 300});
+        this.points.push({x: x + 450, y: canvas.height - 200});
+        
+        // Final stretch
+        for (let i = 0; i < 5; i++) {
+            x += 200;
+            this.points.push({x: x, y: canvas.height - 150});
+        }
+        
+        finishLine = x;
+    }
+
+    getGroundY(x) {
+        for (let i = 0; i < this.points.length - 1; i++) {
+            const p1 = this.points[i], p2 = this.points[i + 1];
+            if (x >= p1.x && x <= p2.x) {
+                const t = (x - p1.x) / (p2.x - p1.x);
+                return p1.y * (1 - t) + p2.y * t;
+            }
+        }
+        return canvas.height - 150;
+    }
+
+    getSlope(x) {
+        for (let i = 0; i < this.points.length - 1; i++) {
+            const p1 = this.points[i], p2 = this.points[i + 1];
+            if (x >= p1.x && x <= p2.x) {
+                return Math.atan2(p2.y - p1.y, p2.x - p1.x);
+            }
+        }
+        return 0;
+    }
+
+    draw(offsetX) {
+        const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        grad.addColorStop(0, "#8B4513");
+        grad.addColorStop(1, "#654321");
+        ctx.fillStyle = grad;
+
+        ctx.beginPath();
+        ctx.moveTo(0, canvas.height);
+        for (let i = 0; i < this.points.length; i++) {
+            ctx.lineTo(this.points[i].x - offsetX, this.points[i].y);
+        }
+        ctx.lineTo(canvas.width, canvas.height);
+        ctx.closePath();
+        ctx.fill();
+
+        // Outline
+        ctx.strokeStyle = "#4d2e1a";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let i = 0; i < this.points.length; i++) {
+            if (i === 0) ctx.moveTo(this.points[i].x - offsetX, this.points[i].y);
+            else ctx.lineTo(this.points[i].x - offsetX, this.points[i].y);
+        }
+        ctx.stroke();
+
+        // Finish line
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 5;
+        ctx.setLineDash([10, 10]);
+        ctx.beginPath();
+        ctx.moveTo(finishLine - offsetX, 0);
+        ctx.lineTo(finishLine - offsetX, canvas.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+}
+
+// ----------------- Particles -----------------
+class Particle {
+    constructor(x, y, color, size = 3) {
+        this.x = x;
+        this.y = y;
+        this.vx = (Math.random() - 0.5) * 6;
+        this.vy = -Math.random() * 3;
+        this.alpha = 1;
+        this.color = color;
+        this.size = size;
+    }
+
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.vy += 0.15;
+        this.alpha -= 0.02;
+    }
+
+    draw(offsetX) {
+        ctx.fillStyle = this.color;
+        ctx.globalAlpha = this.alpha;
+        ctx.fillRect(this.x - offsetX, this.y, this.size, this.size);
+        ctx.globalAlpha = 1;
+    }
+}
+
+// ----------------- Bike -----------------
+class Bike {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.vx = 0;
+        this.vy = 0;
+        this.rotation = 0;
+        this.wheelRotation = 0;
+        this.width = 60;
+        this.height = 30;
+        this.gravity = 0.5;
+        this.onGround = false;
+        this.wheelieMode = false;
+        this.wheelieAngle = 0;
+        this.particles = [];
+    }
+
+    update(terrain) {
+        // Acceleration
+        if (keys['ArrowRight'] || keys['d']) {
+            this.vx = Math.min(this.vx + 0.8, 12);
+        } else {
+            this.vx *= 0.95;
+        }
+
+        if (keys['ArrowLeft'] || keys['a']) {
+            this.vx = Math.max(this.vx - 0.8, -8);
+        }
+
+        // Wheelie
+        if ((keys[' '] || keys['w']) && this.onGround) {
+            this.wheelieMode = true;
+            this.wheelieAngle = Math.min(this.wheelieAngle + 0.08, 0.5);
+        } else {
+            this.wheelieMode = false;
+            this.wheelieAngle *= 0.92;
+        }
+
+        // Apply wheelie rotation
+        this.rotation = this.wheelieAngle;
+
+        // Gravity
+        this.vy += this.gravity;
+
+        // Update position
+        this.x += this.vx;
+        this.y += this.vy;
+
+        // Collision with terrain
+        const groundY = terrain.getGroundY(this.x);
+        const slope = terrain.getSlope(this.x);
+
+        if (this.y + this.height / 2 >= groundY) {
+            this.y = groundY - this.height / 2;
+            this.vy = 0;
+            this.onGround = true;
+            this.rotation = slope;
+
+            // Dust particles
+            if (Math.random() < 0.3) {
+                this.particles.push(new Particle(
+                    this.x,
+                    this.y + this.height / 2,
+                    `rgba(139, 69, 19, 0.7)`,
+                    Math.random() * 3 + 2
+                ));
+            }
+        } else {
+            this.onGround = false;
+            this.rotation += (slope - this.rotation) * 0.05;
+        }
+
+        // Wheel rotation
+        this.wheelRotation += this.vx * 0.1;
+
+        // Update particles
+        this.particles = this.particles.filter(p => p.alpha > 0);
+        this.particles.forEach(p => p.update());
+
+        // Game over if fell off
+        if (this.y > canvas.height) {
+            gameRunning = false;
+        }
+    }
+
+    draw(offsetX) {
+        ctx.save();
+        ctx.translate(this.x - offsetX, this.y);
+        ctx.rotate(this.rotation);
+
+        // Bike body
+        ctx.fillStyle = '#FF4444';
+        ctx.fillRect(-this.width / 2, -this.height / 2, this.width, this.height);
+
+        // Cockpit
+        ctx.fillStyle = '#000';
+        ctx.fillRect(-this.width / 2 + 5, -this.height / 2 + 5, 15, 10);
+
+        ctx.restore();
+
+        // Draw wheels
+        const wheelRadius = 8;
+        
+        // Front wheel
+        ctx.save();
+        ctx.translate(this.x - offsetX + this.width / 3, this.y);
+        ctx.rotate(this.wheelRotation);
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.arc(0, 0, wheelRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#666';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+
+        // Back wheel
+        ctx.save();
+        ctx.translate(this.x - offsetX - this.width / 3, this.y);
+        ctx.rotate(this.wheelRotation);
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.arc(0, 0, wheelRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#666';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+
+        // Draw particles
+        this.particles.forEach(p => p.draw(offsetX));
+    }
+
+    reset() {
+        this.x = 100;
+        this.y = canvas.height - 200;
+        this.vx = 0;
+        this.vy = 0;
+        this.rotation = 0;
+        this.wheelRotation = 0;
+        this.wheelieAngle = 0;
+        this.particles = [];
+    }
+}
+
+// Initialize game
+const terrain = new Terrain();
+const bike = new Bike(100, canvas.height - 200);
+let offsetX = 0;
+
+// Game loop
+function gameLoop() {
+    // Update
+    if (gameRunning) {
+        bike.update(terrain);
+        gameTime += 1 / 60;
+
+        // Camera follow
+        offsetX = Math.max(0, bike.x - 200);
+
+        // Check finish
+        if (bike.x >= finishLine) {
+            gameRunning = false;
+            document.getElementById('restart').style.display = 'block';
+        }
+    }
+
+    // Draw
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    terrain.draw(offsetX);
+    bike.draw(offsetX);
+
+    // UI
+    document.getElementById('speed').textContent = Math.round(Math.abs(bike.vx) * 5);
+    document.getElementById('time').textContent = gameTime.toFixed(1);
+
+    // Game over screen
+    if (!gameRunning && bike.y <= canvas.height) {
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 40px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('Level Complete!', canvas.width / 2, canvas.height / 2 - 40);
+        ctx.font = '30px Arial';
+        ctx.fillText(`Time: ${gameTime.toFixed(1)}s`, canvas.width / 2, canvas.height / 2 + 40);
+    } else if (!gameRunning) {
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#FF0000';
+        ctx.font = 'bold 50px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('CRASHED!', canvas.width / 2, canvas.height / 2);
+    }
+
+    requestAnimationFrame(gameLoop);
+}
+
+// Restart button
+document.getElementById('restart').addEventListener('click', () => {
+    gameRunning = true;
+    gameTime = 0;
+    bike.reset();
+    offsetX = 0;
+    document.getElementById('restart').style.display = 'none';
+});
+
+gameLoop();
+</script>
+</body>
+</html>
